@@ -1,0 +1,71 @@
+# The @argszero/dsh-profile-composition-cache bundle patch: mount and go.
+#
+# `SettingsForms#describe()` asks the active profile what it currently looks
+# like, once per settings form, and `ConfigEditor#configuration()` answers by
+# recomposing that profile from disk — every time. Discussion #9710 is the
+# measurement of what that costs on a desktop start: about eighty seconds of one
+# core at 100%, 905.9 MB read, the profile's own `cordis.patch.yml` opened 852
+# times, and one bundle's `package.json` read 30,468 times, for a profile that
+# changes not once during any of it. Nothing on that path is memoized.
+#
+# This plugin adds the memo, and nothing else. It shadows `configuration()` on
+# the live `configEditor` instance:
+#
+#   - a hit answers from the composition the harness itself produced last time,
+#     after checking that every file that composition was built from still has
+#     the same modification time, size and inode;
+#   - a miss calls the shipped implementation exactly once and records what it
+#     read, so the next call can be a hit.
+#
+# The value a caller receives is therefore always a harness composition — the
+# plugin cannot change what a configuration *means*, only how often it is
+# computed. The rows are detached on every call, hit or miss, exactly as the
+# shipped implementation detaches them.
+#
+# Two inputs are not files, and both are watched:
+#
+#   - the entry list the call is about to describe — a Loader reconciliation can
+#     replace an entry object with an identically named one, and the rows carry
+#     the entry itself;
+#   - a profile-reload generation, bumped by `app-boot/config-reload`.
+#
+# What invalidates a cached composition:
+#
+#   - the profile's `package.json`       (the bundle list, and its own edits)
+#   - the profile's `cordis.patch.yml`   (the user layer, parsed with js-yaml)
+#   - the profile's `compatibility.json` (the version exemptions the load reads)
+#   - each bundle's `package.json`       (the compatibility gate and `dsh.bundle`)
+#   - each bundle's declared patch files (the bundle contributions themselves)
+#
+# A composition that skipped a bundle is never cached: the files that decide
+# that skip are exactly the ones the plugin cannot enumerate, so caching the
+# state would mean never noticing the repair. A profile in that state is
+# composed as shipped on every call until it loads cleanly.
+#
+# What this does *not* cover, stated plainly: a bundle patch rewritten in place
+# without a reload is noticed (its stamps move), but a profile that is
+# recomposed for a reason no file records — a Loader tree rebuilt from the same
+# inputs — is only noticed through `app-boot/config-reload`. Upstream's own
+# memoization on this path remains the durable fix; this plugin is the seal that
+# can be applied today, from outside.
+#
+# Optional config:
+#
+#   - set:
+#       - id: profile-composition-cache
+#         config:
+#           # The longest a composition is served, in milliseconds. Default
+#           # 60000. This is the ceiling for the change the stamps cannot see —
+#           # a rewrite that preserved modification time, size and inode, which
+#           # is what a build tool that only touches content produces. It is not
+#           # a validation interval: the stamps are checked on every call, within
+#           # the window and after it, so the two bounds are independent.
+#           maxStaleMs: 60000
+#           # Set false to leave `configuration()` exactly as shipped, without
+#           # unloading the plugin — useful for bisecting a configuration-editing
+#           # problem in a running app.
+#           enabled: true
+
+- insert:
+    - id: profile-composition-cache
+      name: '@argszero/dsh-profile-composition-cache'
