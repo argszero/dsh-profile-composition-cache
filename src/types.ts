@@ -55,6 +55,54 @@ export interface FileStamp {
   readonly size: number
   /** Inode number: a rename-replace that preserves size and mtime still moves it. */
   readonly ino: number
+  /**
+   * The archive this stamp was taken from, when the file lives inside an
+   * `.asar` rather than on disk.
+   *
+   * Present means `mtimeMs`, `size` and `ino` describe that archive, not the
+   * entry: Electron's shim mints an entry's `ino` from a per-call counter, so
+   * an entry's own inode never repeats and could not hold for one re-check.
+   * Absent means the three fields describe the file named by `path`, as before.
+   */
+  readonly via?: string
+  /**
+   * The entry's byte length as the archive header records it, present exactly
+   * when {@link FileStamp.via} is: the one fact about the entry itself that is
+   * stable across calls, and the one that still moves if an archive is rebuilt
+   * with a preserved timestamp and an unchanged total size.
+   */
+  readonly entrySize?: number
+}
+
+/**
+ * The three numbers that identify a real file, with no path attached.
+ *
+ * Separate from {@link FileStamp} because an archive's identity is used for
+ * every entry inside it: the same three numbers answer for all of them.
+ */
+export type RealIdentity = Pick<FileStamp, 'mtimeMs' | 'size' | 'ino'>
+
+/**
+ * How to read one real file.
+ *
+ * `fs.statSync` with the asar shim stepped around is the shipped reading; it is
+ * a parameter so the archive-hostile behaviour can be reproduced on a machine
+ * that has no archive to stat.
+ */
+export type StampReader = (path: string) => RealIdentity | undefined
+
+/**
+ * The two readings a stamp can need.
+ *
+ * They differ only for paths inside an archive: `real` gives the archive's own
+ * identity, `direct` gives whatever the runtime says about the entry — which on
+ * the desktop build is Electron's fabricated one.
+ */
+export interface StampReaders {
+  /** A real file's identity, with any archive shim stepped around. */
+  readonly real: StampReader
+  /** A path's identity exactly as the runtime reports it, shim included. */
+  readonly direct: StampReader
 }
 
 /**
