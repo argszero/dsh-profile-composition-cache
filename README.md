@@ -14,6 +14,14 @@ dsh plugin --profile <profile> add @argszero/dsh-profile-composition-cache
 
 Or add the bundle to your profile's `package.json` under `dsh.profile.bundles`. Mounting needs no further configuration — the bundle patch inserts the entry.
 
+The registry is not the only channel. No tag carries a build — `lib/` is not committed — so the package compiles itself from source during install, which is what the `prepare` script is for:
+
+```sh
+npm install github:argszero/dsh-profile-composition-cache#v0.1.2
+```
+
+**`v0.1.1` cannot be installed from git.** It predates `prepare`, so npm clones it and leaves `main` pointing at a `lib/` that was never built — the import fails with `ERR_MODULE_NOT_FOUND`. It is not on the registry either, so it is installable through neither channel. Use `v0.1.2` or later.
+
 Then restart the app. The first `configuration()` call composes as shipped and records the files it read; every later call is served from that composition while those files are unchanged.
 
 ## What the gap is, in the code
