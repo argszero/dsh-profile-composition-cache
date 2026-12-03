@@ -36,7 +36,7 @@ The reporter's own table is the arithmetic: `30,468 ÷ 852 ≈ 35.8` bundle-mani
 
 It shadows `configuration()` on the live `configEditor` instance:
 
-- **a hit** answers from the composition the harness produced last time, after checking that every file that composition was built from still has the same `mtimeMs`, `size` and `ino`;
+- **a hit** answers from the composition the harness produced last time, after checking that every file that composition was built from still has the same `mtimeMs`, `size` and `ino` (and, for a file inside an `.asar`, the archive's identity plus that entry's own length — see below);
 - **a miss** calls the shipped implementation **exactly once** and records what it read.
 
 Two inputs are not files, and both are part of the identity:
@@ -56,6 +56,40 @@ anyway: the same number of recompositions, one fewer reachable branch.
 
 The inode is not decoration. A writer that publishes by rename — which is how every atomic writer works, including the harness's own `writeFileAtomic` — leaves a replacement with the same length and a timestamp the writer chose, and the inode is what moves.
 
+### Inside an `.asar`, the inode does not exist
+
+On the packaged desktop build the harness's own bundle lives in `app.asar`, and a
+profile can mount bundles from inside it. Electron's asar layer is not a
+filesystem: it has no inode to report, so it fabricates one. `ino` is
+`++nextInode` — a process-local counter incremented on **every** stat call — and
+`mtimeMs` comes from a `Date` captured once when the shim loaded. The same entry
+therefore answers `ino` 1, then 2, then 3 for consecutive calls and never agrees
+with itself, while its `size` stays honest.
+
+A stamp taken from the entry's path can therefore never hold, and 26 of the 135
+paths a desktop profile watches are inside the archive — enough to pin every
+composition to a miss, which makes the plugin slower than not installing it.
+
+The stamp for such a path is the **archive's** real identity instead, read with
+`process.noAsar` set for the duration of one synchronous `stat`: the `.asar` file
+on disk has a genuine `mtimeMs`, `size` and `ino`, all three stable across calls
+and all three moving when the archive is rebuilt. The rename rationale survives
+exactly where it can still mean something — nothing publishes *into* a sealed
+archive, but the archive itself is republished by every application update.
+
+Because the archive's stat says nothing about an individual entry, the entry's
+own byte length is recorded beside it. That is the one fact about the entry that
+is stable per call, and it is also the one that catches a rebuild which preserved
+the timestamp and the total archive size.
+
+An unpacked entry (`app.asar.unpacked/<path>`) is a real file and is stamped as
+one. Whether an archive has an unpacked side at all is asked once per call, and
+a packed-only archive — the shape of a bundle mounted from `app.asar` — then
+costs **two** real stats for all of its entries: the archive's identity and that
+one probe, not two per entry. An archive that does have an unpacked side costs
+one probe per entry on top, because packed and unpacked entries live together in
+one archive and only a per-entry read can tell them apart.
+
 ## Configuration
 
 Optional; every key may be omitted.
@@ -70,7 +104,7 @@ Optional; every key may be omitted.
 
 | key | default | meaning |
 |---|---|---|
-| `maxStaleMs` | `60000` | The longest a composition is served. This is the ceiling for the change the stamps cannot see — a rewrite that preserved `mtimeMs`, `size` **and** `ino`, which is what a build tool that only touches content produces. It is **not** a validation interval: the stamps are checked on every call, inside the window and after it, so the two bounds are independent. |
+| `maxStaleMs` | `60000` | The longest a composition is served. This is the ceiling for the change the stamps cannot see — a rewrite that preserved `mtimeMs`, `size` **and** `ino`, which is what a build tool that only touches content produces. Inside an archive the same bound covers a rebuild that preserved the archive's identity and every recorded entry length. It is **not** a validation interval: the stamps are checked on every call, inside the window and after it, so the two bounds are independent. |
 | `enabled` | `true` | Set `false` to leave `configuration()` exactly as shipped without unloading the plugin. Useful for bisecting a configuration-editing problem in a running app. |
 
 An unknown key, a non-boolean `enabled`, or a `maxStaleMs` that is not a positive integer **refuses the mount**. A cache whose bounds cannot be honoured is worse than no cache.
