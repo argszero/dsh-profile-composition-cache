@@ -83,7 +83,12 @@ is stable per call, and it is also the one that catches a rebuild which preserve
 the timestamp and the total archive size.
 
 An unpacked entry (`app.asar.unpacked/<path>`) is a real file and is stamped as
-one. Either way the archive is stat-ed once per call, not once per entry.
+one. Whether an archive has an unpacked side at all is asked once per call, and
+a packed-only archive — the shape of a bundle mounted from `app.asar` — then
+costs **two** real stats for all of its entries: the archive's identity and that
+one probe, not two per entry. An archive that does have an unpacked side costs
+one probe per entry on top, because packed and unpacked entries live together in
+one archive and only a per-entry read can tell them apart.
 
 ## Configuration
 

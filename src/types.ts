@@ -63,6 +63,10 @@ export interface FileStamp {
    * entry: Electron's shim mints an entry's `ino` from a per-call counter, so
    * an entry's own inode never repeats and could not hold for one re-check.
    * Absent means the three fields describe the file named by `path`, as before.
+   *
+   * Recorded for diagnosis only: `stampsHold` deliberately does not compare it,
+   * because it is derived from the path — for one recorded path it can never
+   * disagree with itself, so comparing it would be a check that cannot fail.
    */
   readonly via?: string
   /**

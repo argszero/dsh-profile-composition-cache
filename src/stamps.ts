@@ -30,8 +30,8 @@
  * otherwise be invisible.
  *
  * An unpacked entry (`<archive>.unpacked/<path>`) is a real file and is stamped
- * as one. Either way the cost drops from one stat per entry to one stat per
- * archive per call.
+ * as one. Whether an archive has an unpacked side is a property of the archive,
+ * so it is asked once per call — see {@link ArchiveMemo}.
  *
  * @module @argszero/dsh-profile-composition-cache/stamps
  */
@@ -40,11 +40,35 @@ import { statSync } from 'node:fs'
 import type { FileStamp, RealIdentity, RecordedFile, StampReader, StampReaders, Stamps } from './types.ts'
 
 /**
- * The `.asar` segment of a path, matched the way Electron's shim matches it:
- * the extension followed by a separator or the end of the string, so a file
- * named `notes.asar.txt` is not an archive.
+ * This plugin's rule for what counts as a path inside an archive: the `.asar`
+ * extension followed by a separator or the end of the string.
+ *
+ * Deliberately stricter than Electron's own pre-check (`/\.asar/i`), which then
+ * hands the split to native code. This plugin treats `notes.asar.txt` as a plain
+ * file because that is what it is; on an archive path the two agree.
  */
 const ARCHIVE_SEGMENT = /\.asar(?=[\\/]|$)/i
+
+/**
+ * What one call learns about one archive, so it is paid for once instead of per
+ * entry.
+ *
+ * Two facts are per-archive: the archive's own identity (the thing every entry
+ * inside it stamps under), and whether `<archive>.unpacked` exists at all. A
+ * packed-only archive — the shape of a bundle mounted from `app.asar` — answers
+ * both with two stats no matter how many of its entries are watched.
+ */
+interface ArchiveMemo {
+  /** The archive file's real identity, or `undefined` when it is not on disk. */
+  identity: RealIdentity | undefined
+  /**
+   * Whether `<archive>.unpacked` exists: `undefined` until asked, then a
+   * boolean. When `false` no entry in this archive can be unpacked, so the
+   * per-entry probe is skipped; when `true` each entry still has to be probed,
+   * because a single archive can hold both packed and unpacked entries.
+   */
+  unpackedDir: boolean | undefined
+}
 
 /**
  * The identity of a real file, read the way the platform reports it.
@@ -111,14 +135,15 @@ function unpackedOf(path: string, at: number): string {
  * rebuilt without moving at least one of those four, so the comparison stays
  * exact without ever consulting a counter that resets per call.
  * @param path - absolute path of the file.
- * @param archives - an optional per-call memo, so N entries in one archive cost
- *   one stat of that archive instead of N.
+ * @param memos - an optional per-call memo, so every entry of one archive shares
+ *   that archive's identity and its unpacked-dir answer instead of re-reading
+ *   both.
  * @param readers - how to read a real file and how to read a path as the
  *   runtime reports it; injected only so a test can supply the shim's own
  *   behaviour on a host that has no archive to stat.
  * @returns its stamp, or `undefined` when the file does not exist.
  */
-export function stampOf(path: string, archives?: Map<string, RealIdentity | undefined>, readers: StampReaders = DEFAULT_READERS): FileStamp | undefined {
+export function stampOf(path: string, memos?: Map<string, ArchiveMemo>, readers: StampReaders = DEFAULT_READERS): FileStamp | undefined {
   const match = ARCHIVE_SEGMENT.exec(path)
   if (match === null) {
     // `throwIfNoEntry: false` turns the absent case into `undefined`; every
@@ -130,23 +155,34 @@ export function stampOf(path: string, archives?: Map<string, RealIdentity | unde
   }
 
   const at = match.index + match[0].length
+  const archive = path.slice(0, at)
 
-  // An unpacked entry is a real file beside the archive, and its own identity is
-  // the right one: reading it never touches the archive at all.
-  const unpacked = readers.real(unpackedOf(path, at))
-  if (unpacked !== undefined) return { path, ...unpacked }
+  let memo = memos?.get(archive)
+  if (memo === undefined) {
+    memo = { identity: undefined, unpackedDir: undefined }
+    memos?.set(archive, memo)
+  }
+
+  // Whether this archive has an unpacked side is asked at most once per call. A
+  // packed-only archive skips the per-entry probe entirely; a mixed one still
+  // has to probe each entry, because packed and unpacked entries coexist.
+  if (memo.unpackedDir === undefined) memo.unpackedDir = readers.real(`${archive}.unpacked`) !== undefined
+  if (memo.unpackedDir) {
+    // An unpacked entry is a real file beside the archive: its own identity is
+    // the right one, and reading it never touches the archive.
+    const unpacked = readers.real(unpackedOf(path, at))
+    if (unpacked !== undefined) return { path, ...unpacked }
+  }
 
   const entry = readers.direct(path)
   if (entry === undefined) return undefined
 
-  const archive = path.slice(0, at)
-  let identity = archives?.get(archive)
-  if (identity === undefined && !archives?.has(archive)) {
-    identity = readers.real(archive)
-    archives?.set(archive, identity)
-  }
-  if (identity === undefined) return undefined
-  return { path, ...identity, via: archive, entrySize: entry.size }
+  if (memo.identity === undefined) memo.identity = readers.real(archive)
+  if (memo.identity === undefined) return undefined
+  // `via` names the archive the three fields describe; `sameIdentity` does not
+  // compare it because the archive is derived from the path, so for one recorded
+  // path it can never disagree with itself.
+  return { path, ...memo.identity, via: archive, entrySize: entry.size }
 }
 
 /**
@@ -179,13 +215,13 @@ function sameIdentity(recorded: FileStamp, current: FileStamp): boolean {
 export function stampAll(paths: readonly string[], readers: StampReaders = DEFAULT_READERS): Stamps {
   const seen = new Set<string>()
   const recorded: RecordedFile[] = []
-  // Shared across every path in the set: entries of one archive resolve to the
-  // same real file, and one stat of it answers all of them.
-  const archives = new Map<string, RealIdentity | undefined>()
+  // Shared across every path in the set: entries of one archive share its
+  // identity and its unpacked-dir answer, so one stat of each serves them all.
+  const memos = new Map<string, ArchiveMemo>()
   for (const path of paths) {
     if (seen.has(path)) continue
     seen.add(path)
-    recorded.push({ path, stamp: stampOf(path, archives, readers) })
+    recorded.push({ path, stamp: stampOf(path, memos, readers) })
   }
   return recorded
 }
@@ -203,11 +239,11 @@ export function stampAll(paths: readonly string[], readers: StampReaders = DEFAU
  * @returns `true` when nothing moved.
  */
 export function stampsHold(stamps: Stamps, readers: StampReaders = DEFAULT_READERS): boolean {
-  const archives = new Map<string, RealIdentity | undefined>()
+  const memos = new Map<string, ArchiveMemo>()
   for (const { path, stamp } of stamps) {
     let current: FileStamp | undefined
     try {
-      current = stampOf(path, archives, readers)
+      current = stampOf(path, memos, readers)
     } catch {
       return false
     }
