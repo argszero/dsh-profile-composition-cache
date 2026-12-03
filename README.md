@@ -14,13 +14,18 @@ dsh plugin --profile <profile> add @argszero/dsh-profile-composition-cache
 
 Or add the bundle to your profile's `package.json` under `dsh.profile.bundles`. Mounting needs no further configuration — the bundle patch inserts the entry.
 
-The registry is not the only channel. No tag carries a build — `lib/` is not committed — so the package compiles itself from source during install, which is what the `prepare` script is for:
+The registry is not the only channel, and the package carries its own build: `lib/` is committed, so a tag installs with no build step and no permission to run one.
 
 ```sh
-npm install github:argszero/dsh-profile-composition-cache#v0.1.2
+npm install github:argszero/dsh-profile-composition-cache#v0.1.3
 ```
 
-**`v0.1.1` cannot be installed from git.** It predates `prepare`, so npm clones it and leaves `main` pointing at a `lib/` that was never built — the import fails with `ERR_MODULE_NOT_FOUND`. It is not on the registry either, so it is installable through neither channel. Use `v0.1.2` or later.
+Two earlier tags do not install from git, for two different reasons, and both are worth knowing before you pick one:
+
+- **`v0.1.1`** predates the committed build and declares no install-time script, so the clone arrives with `main` pointing at a `lib/` that was never built — `ERR_MODULE_NOT_FOUND`. It is not on the registry either, so it installs through neither channel.
+- **`v0.1.2`** asks the installer to build it instead (`prepare`). An installer that gates build scripts refuses that outright — pnpm answers `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` and installs nothing — and `dsh plugin add` installs with pnpm.
+
+Use `v0.1.3` or later.
 
 Then restart the app. The first `configuration()` call composes as shipped and records the files it read; every later call is served from that composition while those files are unchanged.
 
