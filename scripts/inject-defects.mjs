@@ -81,15 +81,21 @@ const ARMS = [
   // ---- stamps.ts: what "the same file" means ----
   {
     name: 'stamps: ignores the inode',
-    edits: [{ file: 'stamps.ts', old_string: ' || current.ino !== stamp.ino', new_string: '' }],
+    edits: [{ file: 'stamps.ts', old_string: '    && recorded.ino === current.ino\n', new_string: '' }],
   },
   {
     name: 'stamps: ignores the size',
-    edits: [{ file: 'stamps.ts', old_string: 'current.size !== stamp.size || ', new_string: '' }],
+    edits: [{ file: 'stamps.ts', old_string: '    && recorded.size === current.size\n', new_string: '' }],
   },
   {
     name: 'stamps: ignores the modification time',
-    edits: [{ file: 'stamps.ts', old_string: 'current.mtimeMs !== stamp.mtimeMs || ', new_string: '' }],
+    edits: [{ file: 'stamps.ts', old_string: 'recorded.mtimeMs === current.mtimeMs', new_string: 'true' }],
+  },
+  {
+    name: 'stamps: ignores the archive entry length',
+    // The one field that catches a rebuild which preserved the archive's whole
+    // identity, so it is the field an asar stamp exists to carry.
+    edits: [{ file: 'stamps.ts', old_string: 'recorded.entrySize === current.entrySize', new_string: 'true' }],
   },
   {
     name: 'stamps: records duplicate paths twice',
@@ -110,6 +116,13 @@ const ARMS = [
   {
     name: 'stamps: reads an unreadable file as unchanged',
     edits: [{ file: 'stamps.ts', old_string: '    } catch {\n      return false\n    }', new_string: '    } catch {\n      return true\n    }' }],
+  },
+  {
+    name: 'stamps: records an unreadable file as absent',
+    // The rule the `.asar` work has to leave alone on real paths: absorbing the
+    // error here turns a permission denial into an absence that then holds
+    // forever. It is the mutation the widened `direct` reader made silent.
+    edits: [{ file: 'stamps.ts', old_string: '  const stats = statSync(path, { throwIfNoEntry: false }) as { mtimeMs: number, size: number, ino: number } | null | undefined\n  return stats == null ? undefined', new_string: '  let stats\n  try {\n    stats = statSync(path, { throwIfNoEntry: false }) as { mtimeMs: number, size: number, ino: number } | null | undefined\n  } catch {\n    return undefined\n  }\n  return stats == null ? undefined' }],
   },
   {
     name: 'stamps: reports an absent file as a stamp rather than undefined',

@@ -169,6 +169,29 @@ test('a stamp that cannot be read at all counts as changed', () => {
   }
 })
 
+test('an unreadable path is unreadable at record time too, never recorded as absent', () => {
+  // The other half of the case above, and the half a cache can get wrong quietly:
+  // if a permission denial were recorded as absence, the set would hold forever —
+  // every later check reads the same absence — and the composition would be served
+  // from a profile the plugin never managed to observe.
+  const dir = scratch()
+  try {
+    const sealed = join(dir, 'sealed-at-record')
+    const path = join(sealed, 'cordis.patch.yml')
+    mkdirSync(sealed)
+    writeFileSync(path, '[]')
+    chmodSync(sealed, 0o000)
+    try {
+      assert.throws(() => stampAll([path]), /EACCES|EPERM/, 'recording throws instead of inventing an absence')
+      assert.throws(() => stampOf(path), /EACCES|EPERM/)
+    } finally {
+      chmodSync(sealed, 0o755)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('a path whose parent is a file is read as absent, not as an error', () => {
   const dir = scratch()
   try {

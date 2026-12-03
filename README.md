@@ -90,6 +90,14 @@ one probe, not two per entry. An archive that does have an unpacked side costs
 one probe per entry on top, because packed and unpacked entries live together in
 one archive and only a per-entry read can tell them apart.
 
+Failing to read an entry is the one error this path absorbs: an archive that will
+not open, or an entry the header does not describe, is treated as a file the
+composition did not read. Every real file keeps the rule it always had — absence
+is `undefined`, and a permission denial still throws — because the two are not
+interchangeable here: an absent stamp holds on the next check, so recording an
+unreadable input as absent would cache a composition the plugin never managed to
+observe and then never invalidate it.
+
 ## Configuration
 
 Optional; every key may be omitted.

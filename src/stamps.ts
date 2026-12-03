@@ -96,20 +96,20 @@ const readReal: StampReader = path => {
 /**
  * The identity of one path, as the runtime's own `statSync` reports it —
  * Electron's shim included, so an entry inside an archive answers with a minted
- * inode. Used only for the entry's byte length, which the shim does report
- * honestly, and for paths that are not inside an archive at all.
+ * inode. Used for the entry's byte length, which the shim does report honestly,
+ * and for paths that are not inside an archive at all.
+ *
+ * Absence and unreadability stay two different answers here: `ENOENT` and
+ * `ENOTDIR` come back as `undefined`, and every other error — a permission
+ * denial on a path component, for instance — still throws. That distinction is
+ * the plugin's, not this reader's convenience: a set recorded as "absent" holds
+ * forever, because the next check reads the same absence.
  */
 const readDirect: StampReader = path => {
   // The shim answers `null` rather than `undefined` for a missing path under
-  // `throwIfNoEntry: false`, and throws when the archive cannot be opened at
-  // all; both mean "this recorded input is not there any more", which the
-  // caller reads as a change.
-  try {
-    const stats = statSync(path, { throwIfNoEntry: false }) as { mtimeMs: number, size: number, ino: number } | null | undefined
-    return stats == null ? undefined : { mtimeMs: stats.mtimeMs, size: stats.size, ino: stats.ino }
-  } catch {
-    return undefined
-  }
+  // `throwIfNoEntry: false`; that is the same absence `undefined` reports.
+  const stats = statSync(path, { throwIfNoEntry: false }) as { mtimeMs: number, size: number, ino: number } | null | undefined
+  return stats == null ? undefined : { mtimeMs: stats.mtimeMs, size: stats.size, ino: stats.ino }
 }
 
 /** The readings the plugin uses: the shipped `fs.statSync`, with the shim stepped around for real files. */
@@ -125,6 +125,27 @@ const DEFAULT_READERS: StampReaders = { real: readReal, direct: readDirect }
 function unpackedOf(path: string, at: number): string {
   const extension = path.slice(at - 5, at)
   return `${path.slice(0, at - 5)}${extension}.unpacked${path.slice(at)}`
+}
+
+/**
+ * One entry's length as the runtime reports it, with the shim's own failures
+ * absorbed.
+ *
+ * This is the one place an error is turned into absence, and it is narrow on
+ * purpose: a sealed archive can refuse to open, which says nothing about the
+ * rest of the profile, and an entry that cannot be measured is an entry the
+ * composition did not read. Every real file outside an archive keeps throwing,
+ * so "unreadable" never becomes "absent" there.
+ * @param readers - how to read a path as the runtime reports it.
+ * @param path - the entry's path inside the archive.
+ * @returns its identity, or `undefined` when the archive will not answer.
+ */
+function readEntry(readers: StampReaders, path: string): RealIdentity | undefined {
+  try {
+    return readers.direct(path)
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -174,7 +195,7 @@ export function stampOf(path: string, memos?: Map<string, ArchiveMemo>, readers:
     if (unpacked !== undefined) return { path, ...unpacked }
   }
 
-  const entry = readers.direct(path)
+  const entry = readEntry(readers, path)
   if (entry === undefined) return undefined
 
   if (memo.identity === undefined) memo.identity = readers.real(archive)
